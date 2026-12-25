@@ -1,0 +1,1108 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:wght@400;500&display=swap" rel="stylesheet" />
+    <title>圣诞树</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #030304;
+        overscroll-behavior: none;
+      }
+      body {
+        font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #scene {
+        position: fixed;
+        inset: 0;
+        display: block;
+        touch-action: none;
+        cursor: grab;
+      }
+      #scene.dragging { cursor: grabbing; }
+
+      .ui {
+        position: fixed;
+        z-index: 10;
+      }
+      #hint {
+        left: 50%;
+        bottom: calc(18px + env(safe-area-inset-bottom));
+        transform: translateX(-50%);
+        color: rgba(255, 241, 214, 0.85);
+        font-size: 13px;
+        letter-spacing: 0.08em;
+        white-space: nowrap;
+        pointer-events: none;
+        text-shadow: 0 1px 8px rgba(0, 0, 0, 0.8);
+        transition: opacity 1.2s ease;
+      }
+      #hint.dim { opacity: 0.38; }
+
+      #replay {
+        right: calc(16px + env(safe-area-inset-right));
+        bottom: calc(16px + env(safe-area-inset-bottom));
+        min-width: 52px;
+        min-height: 52px;
+        padding: 10px 18px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 226, 150, 0.35);
+        background: rgba(22, 17, 8, 0.55);
+        color: #ffe9ad;
+        font-size: 15px;
+        letter-spacing: 0.12em;
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+      }
+      #replay:active { background: rgba(66, 50, 18, 0.7); }
+      #replay svg { display: block; }
+    </style>
+  </head>
+  <body>
+    <canvas id="scene" aria-label="圣诞树动画：绿金红粒子自下而上生长成树，生长时树身周围环绕一圈绿金红彩色粒子，白色光带环绕树身，雪花分远中近三层飘落，星星粒子从树顶周围汇聚成形、点亮瞬间带衰减震荡的立体星爆伯利恒之星"></canvas>
+
+    <div class="ui" id="hint">拖动旋转 · 双指缩放</div>
+    <button class="ui" id="replay" type="button" aria-label="重播开场动画">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 12a9 9 0 1 0 2.6-6.4" />
+        <path d="M3 4v5h5" />
+      </svg>
+      重播
+    </button>
+
+    <script>
+      "use strict";
+      /* ============================================================
+         圣诞树 · 本地最新版同步（本地版为唯一准绳）
+         纯黑底 · 绿/金/红粒子螺旋树 · 白色光带固定盘绕树身
+         粒子 3D 星爆伯利恒之星（正二十面体 12 向宽底长尖锥形星角，跟随树身旋转）
+         树后明显呼吸金光 · 520 颗背景星各自闪烁 · 150 片雪花分远/中/近三层飘落（近层大片已大幅减量）
+         开场时间轴：
+           0.2 / 0.7 / 1.2s 地面涟漪扩散
+           0.45s 起粒子龙卷凝聚、自下而上分层生长（单粒子升空约 1.75s）；
+           生长期间树身周围环绕一圈绿/金/红彩色粒子，缓慢上升，3.5–4.5s 淡出
+           约 0.75s 文字淡入上浮（EB Garamond，两行 Merry / Christmas）
+           2.3s 起星星全部粒子从树顶周围四散位置汇聚收拢（约 1.2s ease-out），
+           亮度随之淡入，开场没有任何流星飞入
+           3.5s 星星汇聚完成、完整成形并点亮（白光 / 冲击波 / 星光迸溅），
+           点亮瞬间星星本身带约 0.9s 的衰减震荡（位置抖动 + 缩放脉动，幅度渐收）
+         ============================================================ */
+
+      var BASE_W = 1200, BASE_H = 760;
+      var TURNS = 5.4;            // 螺旋圈数
+      var STRANDS = 3;            // 螺旋光带条数
+      var STRAND_DOTS = 640;
+      var RIBBON_TURNS = 7.5;     // 白色光带绕树圈数
+      var RIBBON_DOTS = 260;      // 白色光带点数（每点 ≤5px）
+      var TIERS = 7;              // 树的层数
+      var FUZZ_DOTS = 4000;       // 树身浮尘
+      var INTERIOR_DOTS = 2600;   // 树芯填充（半径只到表面半径的 55%）
+      var MID_DOTS = 2400;        // 树身中段加密点（高度集中在 28%–72%）
+      var GROUND_DOTS = 3200;     // 地面星尘
+      var RING_COUNT = 16;        // 地面同心圆圈数（每圈 240 + ring*20 点）
+      var STARS = 520;            // 背景星星
+      var SNOW_COUNT = 150;       // 雪花片数（已减稀：总数 220→150，近层大片占比大幅压低）
+      var TR_H = 420.0, TR_R = 172.0;
+      var STAR_R = 31.0;          // 树顶星星星角长度（世界单位；在 39 的基础上再缩约 20%，星星在树顶明显小一圈）
+      var STAR_CY = TR_H + STAR_R * 0.65;  // 星心高度：底尖埋进树尖 0.35 个半径
+
+      var T_VORTEX = 0.45;
+      var RISE_DUR = 1.75;        // 单个粒子从地面螺旋升到落点的时长
+      var GROW_SPAN = 1.1;        // 生长分层跨度：底层先出场，顶层晚 GROW_SPAN 秒
+      var T_CONVERGE = 2.3;       // 星星粒子汇聚入场起始时刻（无流星飞入，只有粒子汇聚）
+      var CONVERGE_DUR = 1.2;     // 汇聚收拢时长：2.3s → 3.5s 完整成形
+      var T_IMPACT = 3.5;
+      var T_TEXT = 0.75;          // 文字入场起始时刻
+
+      /* ---- 配色 ---- */
+      // 树身：金为主、红点缀、绿打底，少量奶白提亮
+      var TREE_COLORS = [
+        [255, 220, 130], [236, 190, 84], [205, 155, 55], [176, 128, 44],
+        [224, 52, 64], [178, 30, 44],
+        [96, 124, 84], [52, 84, 58],
+        [255, 240, 200]
+      ];
+      var TREE_WEIGHTS = [18, 20, 14, 8, 10, 10, 8, 8, 4];
+      // 地面：米白浅色，暖白到浅米黄
+      var GROUND_BEIGE = [
+        [250, 246, 236], [245, 238, 222], [238, 228, 203], [230, 216, 184]
+      ];
+      // 环绕光带：白色，少量暖白压一点层次
+      var RIBBON_COLORS = [
+        [255, 255, 255], [255, 253, 247], [255, 250, 238], [248, 244, 230]
+      ];
+      // 树顶星星粒子：暖金，尖端与朝向观众的粒子偏亮白
+
+      function pickWeighted(colors, weights) {
+        var sum = 0, i;
+        for (i = 0; i < weights.length; i++) sum += weights[i];
+        var r = Math.random() * sum;
+        for (i = 0; i < weights.length; i++) {
+          r -= weights[i];
+          if (r <= 0) return colors[i];
+        }
+        return colors[colors.length - 1];
+      }
+      function pickTreeColor() { return pickWeighted(TREE_COLORS, TREE_WEIGHTS); }
+      // 地面颜色渐变：按离树距离 u(0=树根,1=最外圈) 把米白向近黑插值，
+      // 最外圈只剩约 5% 亮度，接近黑色
+      var GROUND_DEEP = [6, 5, 4];
+      function groundCol(col, u) {
+        var s = Math.pow(Math.max(0, Math.min(1, u)), 1.3) * 0.97;
+        return [
+          Math.round(col[0] + (GROUND_DEEP[0] - col[0]) * s),
+          Math.round(col[1] + (GROUND_DEEP[1] - col[1]) * s),
+          Math.round(col[2] + (GROUND_DEEP[2] - col[2]) * s)
+        ];
+      }
+      function choice(arr) { return arr[(Math.random() * arr.length) | 0]; }
+      function rand(a, b) { return a + Math.random() * (b - a); }
+
+      /* ---------------- 造点 ---------------- */
+      // 点字段: x,y,z = 落点; size; col = [r,g,b]; app 出现时刻; dur 升空时长
+      // fixed = 固定点（白色光带）：不走龙卷升空，出场时在落点原位淡入，高度永不移动
+      // cap = 绘制尺寸上限（白色光带 ≤3.5px）
+      var points = [];
+      function addPoint(x, y, z, size, col, app, dur, fixed, cap) {
+        points.push({
+          x: x, y: y, z: z, size: size, col: col, app: app, dur: dur,
+          fixed: !!fixed, cap: cap || 0,
+          r0: Math.hypot(x, z), th0: Math.atan2(z, x)
+        });
+      }
+
+      function buildPoints(density) {
+        points = [];
+        var sd, i, f, baseR, scallop, r, th, app, dur;
+        // 螺旋光带（每条两层）
+        for (sd = 0; sd < STRANDS; sd++) {
+          var ao = sd * 2 * Math.PI / STRANDS;
+          for (i = 0; i < STRAND_DOTS; i++) {
+            f = i / (STRAND_DOTS - 1);
+            baseR = TR_R * Math.pow(1.0 - f, 1.05);
+            scallop = 1.0 + 0.14 * Math.sin(f * TURNS * TIERS * 0.9);
+            r = baseR * scallop;
+            th = f * TURNS * 2 * Math.PI + ao;
+            app = T_VORTEX + f * GROW_SPAN + rand(0, 0.15);
+            dur = RISE_DUR * rand(0.85, 1.0);
+            addPoint(Math.cos(th) * r, f * TR_H, Math.sin(th) * r,
+              choice([1.3, 1.7, 2.1]),
+              pickTreeColor(), app, dur);
+            addPoint(Math.cos(th) * r * 0.9, f * TR_H, Math.sin(th) * r * 0.9,
+              choice([1.2, 1.5, 1.9]),
+              pickTreeColor(), app, dur);
+          }
+        }
+        // 白色光带：260 个固定点盘在树面外侧绕约 7.5 圈（fixed 点），
+        // 不从地面升空、不喷射；出场时刻按高度跟着生长前锋走，
+        // 点一出现就在最终落点上只有亮度淡入，高度永不移动，之后随树身 yaw 一起转
+        for (i = 0; i < RIBBON_DOTS; i++) {
+          f = i / (RIBBON_DOTS - 1);
+          baseR = TR_R * Math.pow(1.0 - f, 1.05);
+          scallop = 1.0 + 0.14 * Math.sin(f * TURNS * TIERS * 0.9);
+          r = baseR * scallop * 1.06;
+          th = f * RIBBON_TURNS * 2 * Math.PI + 0.8;
+          app = T_VORTEX + f * GROW_SPAN + rand(-0.03, 0.03);
+          addPoint(Math.cos(th) * r, f * TR_H, Math.sin(th) * r,
+            rand(3.0, 4.4),
+            pickWeighted(RIBBON_COLORS, [0.4, 0.28, 0.2, 0.12]), app, 0.6, true, 5.0);
+        }
+        // 树身浮尘
+        var nFuzz = Math.round(FUZZ_DOTS * density);
+        for (i = 0; i < nFuzz; i++) {
+          f = Math.pow(Math.random(), 0.8);
+          baseR = TR_R * Math.pow(1.0 - f, 1.05);
+          r = baseR * rand(0.55, 1.02);
+          th = rand(0, 2 * Math.PI);
+          addPoint(Math.cos(th) * r, f * TR_H, Math.sin(th) * r,
+            choice([1.2, 1.6]),
+            pickTreeColor(),
+            T_VORTEX + f * GROW_SPAN + rand(0, 0.18), RISE_DUR * rand(0.85, 1.0));
+        }
+        // 树芯填充：锥体内部随机点，半径只到表面半径的 55%，让树看起来实心；
+        // 颜色比表面略压暗一点，让表层亮点仍能浮出来
+        var nInner = Math.round(INTERIOR_DOTS * density);
+        for (i = 0; i < nInner; i++) {
+          f = Math.pow(Math.random(), 0.9);
+          baseR = TR_R * Math.pow(1.0 - f, 1.05);
+          r = baseR * 0.55 * Math.sqrt(Math.random());
+          th = rand(0, 2 * Math.PI);
+          var ic = pickTreeColor();
+          addPoint(Math.cos(th) * r, f * TR_H, Math.sin(th) * r,
+            choice([1.1, 1.5]),
+            [Math.round(ic[0] * 0.85), Math.round(ic[1] * 0.85), Math.round(ic[2] * 0.85)],
+            T_VORTEX + f * GROW_SPAN + rand(0, 0.18), RISE_DUR * rand(0.85, 1.0));
+        }
+        // 树身中段加密：高度按三角分布集中在 28%–72% 一带再补一批点，
+        // 半径从树芯到表面都有，让树中间看起来实、饱满，不稀稀拉拉
+        var nMid = Math.round(MID_DOTS * density);
+        for (i = 0; i < nMid; i++) {
+          f = 0.5 + (Math.random() + Math.random() - 1) * 0.22;
+          baseR = TR_R * Math.pow(1.0 - f, 1.05);
+          r = baseR * rand(0.30, 1.02);
+          th = rand(0, 2 * Math.PI);
+          addPoint(Math.cos(th) * r, f * TR_H, Math.sin(th) * r,
+            choice([1.2, 1.6]),
+            pickTreeColor(),
+            T_VORTEX + f * GROW_SPAN + rand(0, 0.18), RISE_DUR * rand(0.85, 1.0));
+        }
+        // 地面米白星尘：内密外疏——半径用大于 1 的指数压向树根；
+        // 颜色由内向外渐变加深（浅米白→近黑）
+        var nGround = Math.round(GROUND_DOTS * density);
+        for (i = 0; i < nGround; i++) {
+          var ang = rand(0, 2 * Math.PI);
+          var rad = Math.pow(Math.random(), 1.7) * TR_R * 3.6;
+          addPoint(Math.cos(ang) * rad, -2, Math.sin(ang) * rad,
+            choice([1.2, 1.6]),
+            groundCol(pickWeighted(GROUND_BEIGE, [0.3, 0.3, 0.24, 0.16]), rad / (TR_R * 3.6)),
+            0.12 + (rad / (TR_R * 3.6)) * 0.6, 1.0);
+        }
+        // 地面同心星环：16 圈，圈半径按幂曲线展开（圈距由内向外变疏），
+        // 每圈点数 240 + ring*20，内圈密；颜色与星尘同一条渐变，越往外越深
+        for (var ring = 0; ring < RING_COUNT; ring++) {
+          var rtRing = ring / (RING_COUNT - 1);
+          var rrad = TR_R * (0.45 + 3.1 * Math.pow(rtRing, 1.55));
+          var n = Math.round((240 + ring * 20) * density);
+          var rapp = 0.15 + (rrad / (TR_R * 3.6)) * 0.6;
+          for (i = 0; i < n; i++) {
+            var aang = i / n * 2 * Math.PI + ring * 0.42;
+            var jit = rand(-1.5, 1.5);
+            addPoint(Math.cos(aang) * (rrad + jit), -2, Math.sin(aang) * (rrad + jit),
+              choice([1.2, 1.6]),
+              groundCol(pickWeighted(GROUND_BEIGE, [0.32, 0.3, 0.24, 0.14]), rrad / (TR_R * 3.6)),
+              rapp + rand(-0.06, 0.06), 1.1);
+          }
+        }
+      }
+
+      /* ---------------- 树顶星星：粒子 3D 星爆伯利恒之星 ----------------
+         参考圣家堂塔顶星：底座宽、越往尖越细的长尖锥星角向三维各方向放射。
+         星角方向取正二十面体 12 个顶点方向，始终有一根星角正朝上；
+         每根星角是一根宽底锥：粒子沿 4 条棱从根部排到尖端勾出轮廓，
+         锥面上再散粒子勾刻面，尖端最亮；中心一团粒子作星核。
+         粒子只存本地坐标，绘制时走与树身完全相同的 proj（同一 yaw / pitch），
+         所以星星跟着树一起转；星角朝向各个方向，转到侧面仍是立体星爆，
+         不会塌成一条线。朝向观众的粒子更亮更大，背向的更暗更小。 */
+      var starPts = [];
+      (function buildStar() {
+        var i;
+        // 星角方向：正二十面体 12 个顶点方向。
+        // 原始顶点 (0,±1,±φ) / (±1,±φ,0) / (±φ,0,±1) 里没有一根正朝上，
+        // 整体绕 x 轴转 -atan(φ)，把 (0,1,φ) 转到正上方 (0,1,0)，
+        // 其对跖点 (0,-1,-φ) 随之转到正下方。
+        // 数字验证（构建前逐对计算点积夹角）：12 根两两夹角最小 = 63.43°
+        // （正二十面体相邻顶点夹角），正上星角与周围 5 根相邻星角夹角均为 63.43°。
+        var PHI = (1 + Math.sqrt(5)) / 2;
+        var rawDirs = [
+          [0, 1, PHI], [0, 1, -PHI], [0, -1, PHI], [0, -1, -PHI],
+          [1, PHI, 0], [1, -PHI, 0], [-1, PHI, 0], [-1, -PHI, 0],
+          [PHI, 0, 1], [PHI, 0, -1], [-PHI, 0, 1], [-PHI, 0, -1]
+        ];
+        var rotA = -Math.atan(PHI);
+        var rotC = Math.cos(rotA), rotS = Math.sin(rotA);
+        var dirs = [], dirLen = [];
+        for (i = 0; i < rawDirs.length; i++) {
+          var rv = rawDirs[i];
+          var ry = rv[1] * rotC - rv[2] * rotS;
+          var rz = rv[1] * rotS + rv[2] * rotC;
+          var rl = Math.hypot(rv[0], ry, rz) || 1;
+          var nd = [rv[0] / rl, ry / rl, rz / rl];
+          dirs.push(nd);
+          // 正上最长；正下根部埋进树尖，略短；其余接近等长
+          dirLen.push(nd[1] > 0.99 ? 1.0 : (nd[1] < -0.99 ? 0.88 : 0.97));
+        }
+        function addStarPt(x, y, z, size, bright) {
+          // 汇聚入场：每颗粒子另存一个四散的起始偏移（星星本地坐标，
+          // 绘制时与最终位置一样乘以 SR 转成世界单位再过 proj）。
+          // 偏移在球壳内随机方向、半径约 2.2–5.2 倍星形半径，
+          // 即粒子从树顶周围约 70–160 世界单位外开始收拢；
+          // 每颗还带一个小的起始时刻抖动，让收拢成一片涌动而不是整齐划一
+          var scTh = Math.random() * Math.PI * 2;
+          var scPh = Math.acos(2 * Math.random() - 1);
+          var scR = 2.2 + 3.0 * Math.random();
+          starPts.push({
+            x: x, y: y, z: z, size: size, bright: bright,
+            sx: x + scR * Math.sin(scPh) * Math.cos(scTh),
+            sy: y + scR * Math.cos(scPh),
+            sz: z + scR * Math.sin(scPh) * Math.sin(scTh),
+            delay: Math.random() * 0.18
+          });
+        }
+        for (i = 0; i < dirs.length; i++) {
+          var d = dirs[i];
+          var L = dirLen[i];
+          // 星角基底正交系 (u, v)，与方向 d 垂直
+          var tmp = Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+          var ux = d[1] * tmp[2] - d[2] * tmp[1];
+          var uy = d[2] * tmp[0] - d[0] * tmp[2];
+          var uz = d[0] * tmp[1] - d[1] * tmp[0];
+          var ul = Math.hypot(ux, uy, uz) || 1;
+          ux /= ul; uy /= ul; uz /= ul;
+          var vx = d[1] * uz - d[2] * uy;
+          var vy = d[2] * ux - d[0] * uz;
+          var vz = d[0] * uy - d[1] * ux;
+          var RB = 0.17 * L;  // 锥底半径：本版把每根星角自身的锥角明显加大——
+          // 根部粗宽（半锥角约 9.6°，是上一版 0.085 的两倍），向尖端收成尖，
+          // 像圣家堂塔顶星那样底座宽、长尖收尾；12 根相邻夹角 63.4°，
+          // 锥底张开后星角之间仍根根分明、不糊成一团
+          var e, j, q, ax, rad;
+          // 4 条棱：粒子从锥底四角排到尖端，勾出星角轮廓
+          for (e = 0; e < 4; e++) {
+            var ea = Math.PI / 4 + e * Math.PI / 2;
+            var ex = ux * Math.cos(ea) + vx * Math.sin(ea);
+            var ey = uy * Math.cos(ea) + vy * Math.sin(ea);
+            var ez = uz * Math.cos(ea) + vz * Math.sin(ea);
+            for (j = 0; j <= 8; j++) {
+              q = j / 8;
+              ax = (0.05 + 0.95 * q) * L;
+              rad = RB * (1 - q);
+              addStarPt(d[0] * ax + ex * rad, d[1] * ax + ey * rad, d[2] * ax + ez * rad,
+                0.5 + 0.5 * q, 0.45 + 0.35 * q);
+            }
+          }
+          // 锥心轴脊线粒子
+          for (j = 0; j <= 5; j++) {
+            q = j / 5;
+            ax = (0.05 + 0.95 * q) * L;
+            addStarPt(d[0] * ax, d[1] * ax, d[2] * ax, 0.45 + 0.4 * q, 0.42 + 0.3 * q);
+          }
+          // 锥面刻面粒子：散布在锥面上勾出玻璃刻面感；
+          // 锥底加宽后锥面变大，点数从 6 提到 12，免得宽底锥面显得空
+          for (j = 0; j < 12; j++) {
+            q = 0.15 + 0.7 * Math.random();
+            var fa = Math.random() * Math.PI * 2;
+            var fr2 = RB * (1 - q) * (0.45 + 0.55 * Math.random());
+            ax = (0.05 + 0.95 * q) * L;
+            addStarPt(
+              d[0] * ax + (ux * Math.cos(fa) + vx * Math.sin(fa)) * fr2,
+              d[1] * ax + (uy * Math.cos(fa) + vy * Math.sin(fa)) * fr2,
+              d[2] * ax + (uz * Math.cos(fa) + vz * Math.sin(fa)) * fr2,
+              0.45 + 0.3 * q, 0.38 + 0.28 * q);
+          }
+          // 尖端：最亮最大的一颗
+          addStarPt(d[0] * L, d[1] * L, d[2] * L, 1.3, 0.9);
+        }
+        // 星核：中心一团粒子
+        for (i = 0; i < 22; i++) {
+          var thN = Math.random() * Math.PI * 2;
+          var phN = Math.acos(2 * Math.random() - 1);
+          var rrN = 0.09 * Math.cbrt(Math.random());
+          addStarPt(rrN * Math.sin(phN) * Math.cos(thN), rrN * Math.cos(phN),
+            rrN * Math.sin(phN) * Math.sin(thN), rand(0.5, 0.85), rand(0.55, 0.85));
+        }
+        addStarPt(0, 0, 0, 1.2, 0.9);
+      })();
+
+      /* ---------------- 点亮瞬间星光迸溅（预置速度，按 t 解析求位） ---------------- */
+      var sparks = [];
+      (function buildSparks() {
+        for (var i = 0; i < 90; i++) {
+          var sp = rand(70, 250);
+          var vx = rand(-1, 1), vy = rand(0.1, 1.1), vz = rand(-1, 1);
+          var vl = Math.hypot(vx, vy, vz) || 1;
+          sparks.push({
+            vx: vx / vl * sp, vy: vy / vl * sp, vz: vz / vl * sp,
+            life: rand(0.6, 1.0), size: rand(1.4, 3.0),
+            col: choice([[255, 252, 240], [255, 226, 150], [255, 205, 95]])
+          });
+        }
+      })();
+
+      /* ---------------- 生长彩尘：树生成期间环绕树身的一圈彩色粒子 ----------------
+         约 480 颗，分布在树身周围的锥形壳层里：每颗的高度在树高范围内，
+         半径比该高度的树表面半径稍大一点（1.04–1.30 倍），围着树身一圈。
+         颜色按树的绿/金/红配色逐颗随机混搭（金、红、绿、奶白），不是单色金尘；
+         粒子 1.2–3px、带微光，缓慢上升、轻微左右飘动、亮度轻微起伏；
+         只在开场生长期间出现（0.45s 起淡入），
+         生长结束后 3.5–4.5s 淡出消失，不留在成型后的画面里。
+         与雪花区分：雪花全屏往下飘，这圈彩尘只围在树身周围、往上飘。 */
+      var DUST_COLORS = [
+        [255, 220, 130], [236, 190, 84], [205, 155, 55],   // 金
+        [232, 62, 76], [198, 40, 56],                      // 红
+        [118, 178, 104], [66, 138, 82],                    // 绿
+        [255, 240, 200]                                    // 奶白提亮
+      ];
+      var DUST_WEIGHTS = [16, 14, 8, 13, 11, 13, 11, 6];
+      var DUST_COUNT = 480;
+      var dust = [];
+      (function buildDust() {
+        for (var i = 0; i < DUST_COUNT; i++) {
+          dust.push({
+            f: Math.random(),                 // 高度比例（树高范围内）
+            ang: rand(0, Math.PI * 2),        // 绕树角度
+            shell: rand(1.04, 1.30),          // 半径 = 该高度树表面半径 × shell
+            size: rand(1.2, 3.0),             // 屏幕像素尺寸 1.2–3px
+            col: pickWeighted(DUST_COLORS, DUST_WEIGHTS),  // 绿/金/红混搭
+            rise: rand(4, 11),                // 上升速度（世界单位/秒，缓慢）
+            swayPh: rand(0, Math.PI * 2),     // 左右飘动相位
+            swayF: rand(0.5, 1.2),            // 飘动频率
+            twPh: rand(0, Math.PI * 2),       // 亮度起伏相位
+            twF: rand(1.2, 3.0)               // 亮度起伏频率
+          });
+        }
+      })();
+
+      /* ---------------- 雪花：简 / 繁两种六臂雪花精灵 ----------------
+         简单款：只有 6 条主臂，干净利落，至多在臂端点一个小圆点；
+         繁复款：主臂在三处长侧分支，内侧分支再分二级小叉，
+         中心一圈小六边形，臂端分小叉——细节明显比简单款多。
+         两种精灵各备几张随机变体，每片雪花随机抽一张，简繁混着飘。 */
+      function makeFlakeSprite(complex) {
+        var s = 72, c = document.createElement("canvas");
+        c.width = s; c.height = s;
+        var g = c.getContext("2d");
+        var cx = s / 2, cy = s / 2, r = s / 2 - 3;
+        var rot0 = rand(0, Math.PI / 3);
+        var bang = rand(0.58, 0.72);                          // 侧分支张角
+        g.strokeStyle = "rgba(255,255,255,0.96)";
+        g.lineCap = "round";
+        var k, a, dx, dy;
+        if (!complex) {
+          // 简单款：6 条主臂 + 中心小点，线条略粗、干净
+          g.lineWidth = 3.0;
+          for (k = 0; k < 6; k++) {
+            a = rot0 + k * Math.PI / 3;
+            dx = Math.cos(a); dy = Math.sin(a);
+            g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + dx * r, cy + dy * r); g.stroke();
+          }
+          g.fillStyle = "rgba(255,255,255,0.96)";
+          g.beginPath(); g.arc(cx, cy, 2.2, 0, Math.PI * 2); g.fill();
+          return c;
+        }
+        // 繁复款：三对侧分支 + 二级分叉 + 中心六边形 + 臂端小叉，线条略细
+        var bls = [rand(0.30, 0.38), rand(0.22, 0.28), rand(0.13, 0.18)];  // 三对侧分支长度比（由内到外递减）
+        var frs = [0.32, 0.58, 0.82];                                      // 三对侧分支在主臂上的位置
+        g.lineWidth = 2.0;
+        for (k = 0; k < 6; k++) {
+          a = rot0 + k * Math.PI / 3;
+          dx = Math.cos(a); dy = Math.sin(a);
+          g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + dx * r, cy + dy * r); g.stroke();
+          for (var j = 0; j < 3; j++) {
+            var fr = frs[j], bl = r * bls[j];
+            var bx = cx + dx * r * fr, by = cy + dy * r * fr;
+            for (var sgn = -1; sgn <= 1; sgn += 2) {
+              var ba = a + sgn * bang;
+              var ex = bx + Math.cos(ba) * bl, ey = by + Math.sin(ba) * bl;
+              g.beginPath(); g.moveTo(bx, by); g.lineTo(ex, ey); g.stroke();
+              // 二级分叉：只在最内侧那对分支的中段再分一个小叉
+              if (j === 0) {
+                var mx = bx + Math.cos(ba) * bl * 0.55, my = by + Math.sin(ba) * bl * 0.55;
+                var sa = ba + sgn * 0.62, sl = bl * 0.38;
+                g.beginPath(); g.moveTo(mx, my);
+                g.lineTo(mx + Math.cos(sa) * sl, my + Math.sin(sa) * sl); g.stroke();
+              }
+            }
+          }
+          // 臂端小叉
+          var tx = cx + dx * r * 0.97, ty = cy + dy * r * 0.97;
+          for (var s2 = -1; s2 <= 1; s2 += 2) {
+            var ta = a + s2 * 0.5;
+            g.beginPath(); g.moveTo(tx, ty);
+            g.lineTo(tx + Math.cos(ta) * r * 0.10, ty + Math.sin(ta) * r * 0.10); g.stroke();
+          }
+        }
+        // 中心小六边形
+        g.lineWidth = 1.8;
+        g.beginPath();
+        for (k = 0; k < 6; k++) {
+          a = rot0 + k * Math.PI / 3;
+          var hx = cx + Math.cos(a) * r * 0.16, hy = cy + Math.sin(a) * r * 0.16;
+          if (k === 0) g.moveTo(hx, hy); else g.lineTo(hx, hy);
+        }
+        g.closePath(); g.stroke();
+        return c;
+      }
+      var flakeSprites = [];
+      var flakes = [];
+      function initSnow() {
+        flakeSprites = [];
+        var v;
+        for (v = 0; v < 3; v++) flakeSprites.push(makeFlakeSprite(false));  // 简单款 3 张
+        for (v = 0; v < 4; v++) flakeSprites.push(makeFlakeSprite(true));   // 繁复款 4 张
+        flakes = [];
+        // 远 / 中 / 近三层：尺寸差异从小头拉开——大雪花上限保持 13.0 不再加大，
+        // 改把小的压得更小、每层内部区间拉宽，让三档一眼可分：
+        //   远层 0.22–1.5（微尘级，层内约 6.8 倍跨度，原 0.35–1.1 只有约 3 倍）
+        //   中层 1.8–4.9（原 1.8–4.2，上下都铺开）
+        //   近层 5.4–13.0（上限不动，下限由 6.0 下探，层内跨度略拉开）
+        // 层与层之间留小间隙，档次边界清楚；尺寸在各自区间内均匀随机，
+        // 铺满整个区间、不挤在中间值附近。
+        // 数量保持 150：远 72 / 中 57 / 近 21；
+        // 飘落速度不再按层独立随机，改按每片的实际尺寸逐片计算：
+        // 尺寸越大落得越快、越小越慢，层内大小差异也直接带出快慢差异；
+        // 按层顺序生成，绘制时天然由远到近，前后关系明确
+        var snowLayers = [
+          { n: Math.round(SNOW_COUNT * 0.48), size: [0.22, 1.5], alpha: [0.18, 0.34] },
+          { n: Math.round(SNOW_COUNT * 0.38), size: [1.8, 4.9], alpha: [0.50, 0.70] },
+          { n: 0, size: [5.4, 13.0], alpha: [0.85, 1.0] }
+        ];
+        snowLayers[2].n = SNOW_COUNT - snowLayers[0].n - snowLayers[1].n;
+        for (var li = 0; li < snowLayers.length; li++) {
+          var lay = snowLayers[li];
+          for (var i = 0; i < lay.n; i++) {
+            var fsize = rand(lay.size[0], lay.size[1]);
+            flakes.push({
+              x: rand(0, W), y: rand(-H, H), size: fsize,
+              spr: (Math.random() * flakeSprites.length) | 0,
+              rot: rand(0, Math.PI * 2), rotV: rand(-0.25, 0.25),
+              phase: rand(0, Math.PI * 2), swayF: rand(0.5, 1.1),
+              // 速度跟着尺寸走：size 0.22 约 6、size 13 约 115，
+              // 再乘 ±12% 的小抖动避免整齐划一
+              speed: (4 + fsize * 8.5) * rand(0.88, 1.12),
+              alpha: rand(lay.alpha[0], lay.alpha[1])
+            });
+          }
+        }
+      }
+
+      /* ---------------- 画布与布局 ---------------- */
+      var canvas = document.getElementById("scene");
+      var ctx = canvas.getContext("2d");
+      var W = 0, H = 0, CX = 0, CY = 0, K = 1, sizeScale = 1, DPR = 1;
+      var glowCanvas = null, treeGlowCanvas = null;
+
+      function makeGlowSprite(rgbaStops) {
+        var s = 220, c = document.createElement("canvas");
+        c.width = s; c.height = s;
+        var g = c.getContext("2d");
+        var grad = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+        for (var i = 0; i < rgbaStops.length; i++) grad.addColorStop(rgbaStops[i][0], rgbaStops[i][1]);
+        g.fillStyle = grad;
+        g.fillRect(0, 0, s, s);
+        return c;
+      }
+
+      // 背景星：每颗带自己的闪烁相位与频率，逐帧独立明暗（像真的星星眨眼）
+      var bgStars = [];
+      function makeSky() {
+        bgStars = [];
+        for (var i = 0; i < STARS; i++) {
+          var r, base;
+          if (Math.random() < 0.14) { r = choice([2, 3]); base = rand(0.70, 1.0); }
+          else { r = choice([1, 1, 2]); base = rand(0.25, 0.75); }
+          bgStars.push({
+            x: rand(0, W), y: rand(0, H * 0.92), r: r, base: base,
+            phase: rand(0, Math.PI * 2), freq: rand(0.6, 2.6)
+          });
+        }
+      }
+
+      function layout() {
+        W = window.innerWidth;
+        H = window.innerHeight;
+        DPR = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.round(W * DPR);
+        canvas.height = Math.round(H * DPR);
+        canvas.style.width = W + "px";
+        canvas.style.height = H + "px";
+        CX = W / 2.0;
+        CY = H * 0.5;
+        // 与原 layout 的 K 一致，再按宽度封顶，保证竖屏手机上整棵树不被切
+        K = Math.min((H * 0.60) / TR_H, (W * 0.88) / (2 * TR_R));
+        sizeScale = K / ((BASE_H * 0.60) / TR_H);
+        makeSky();
+      }
+
+      /* ---------------- 状态与交互 ---------------- */
+      var t = 0, yaw = 0, userPitch = 0, zoom = 1;
+      var dragging = false;
+      var pointers = new Map();
+      var pinchDist = 0;
+      var lastInteract = -10;
+
+      function resetShow() {
+        t = 0; yaw = 0; userPitch = 0; zoom = 1;
+        document.getElementById("hint").classList.remove("dim");
+      }
+
+      document.getElementById("replay").addEventListener("click", resetShow);
+
+      canvas.addEventListener("pointerdown", function (e) {
+        canvas.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointers.size === 2) {
+          var ps = Array.from(pointers.values());
+          pinchDist = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y);
+        }
+        dragging = true;
+        canvas.classList.add("dragging");
+        lastInteract = t;
+      });
+      canvas.addEventListener("pointermove", function (e) {
+        if (!pointers.has(e.pointerId)) return;
+        var prev = pointers.get(e.pointerId);
+        var dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        lastInteract = t;
+        if (pointers.size === 1) {
+          yaw += dx * 0.009;
+          userPitch = Math.max(-0.55, Math.min(0.55, userPitch + dy * 0.008));
+        } else if (pointers.size === 2) {
+          var ps = Array.from(pointers.values());
+          var d = Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y);
+          if (pinchDist > 0) zoom = Math.max(0.6, Math.min(1.9, zoom * d / pinchDist));
+          pinchDist = d;
+        }
+      });
+      function endPointer(e) {
+        pointers.delete(e.pointerId);
+        if (pointers.size === 0) {
+          dragging = false;
+          canvas.classList.remove("dragging");
+        }
+        pinchDist = 0;
+      }
+      canvas.addEventListener("pointerup", endPointer);
+      canvas.addEventListener("pointercancel", endPointer);
+      canvas.addEventListener("wheel", function (e) {
+        e.preventDefault();
+        zoom = Math.max(0.6, Math.min(1.9, zoom - Math.sign(e.deltaY) * 0.08));
+        lastInteract = t;
+      }, { passive: false });
+      window.addEventListener("keydown", function (e) {
+        if (e.key === "r" || e.key === "R") resetShow();
+        else if (e.key === "ArrowLeft") yaw -= 0.15;
+        else if (e.key === "ArrowRight") yaw += 0.15;
+        else if (e.key === "ArrowUp") userPitch = Math.max(-0.55, userPitch - 0.08);
+        else if (e.key === "ArrowDown") userPitch = Math.min(0.55, userPitch + 0.08);
+        else if (e.key === "+" || e.key === "=") zoom = Math.min(1.9, zoom + 0.08);
+        else if (e.key === "-") zoom = Math.max(0.6, zoom - 0.08);
+      });
+      window.addEventListener("resize", layout);
+
+      /* ---------------- 初始化 ---------------- */
+      var density = (window.innerWidth * window.innerHeight < 520000) ? 0.7 : 1.0;
+      buildPoints(density);
+      glowCanvas = makeGlowSprite([
+        [0, "rgba(255,232,150,0.95)"],
+        [0.35, "rgba(255,205,80,0.45)"],
+        [1, "rgba(255,190,60,0)"]
+      ]);
+      treeGlowCanvas = makeGlowSprite([
+        [0, "rgba(255,224,150,0.98)"],
+        [0.35, "rgba(242,190,90,0.62)"],
+        [0.65, "rgba(215,155,60,0.25)"],
+        [1, "rgba(190,130,45,0)"]
+      ]);
+      layout();
+      initSnow();
+      if (document.fonts && document.fonts.load) {
+        document.fonts.load('400 60px "EB Garamond"');
+      }
+
+      var BUCKETS = 56;
+      var buckets = [];
+      for (var bi0 = 0; bi0 < BUCKETS; bi0++) buckets.push([]);
+
+      var RIPPLE_T = [0.2, 0.7, 1.2];
+
+      /* ---------------- 主循环 ---------------- */
+      var lastTs = null;
+      function frame(ts) {
+        requestAnimationFrame(frame);
+        if (lastTs === null) lastTs = ts;
+        var dt = Math.min((ts - lastTs) / 1000, 0.05);
+        lastTs = ts;
+        t += dt;
+
+        if (!dragging) {
+          // AUTO_SPIN：自转是主体内容，不受 prefers-reduced-motion 门禁，
+          // 也不再缓启动——从开场生长起就是满速 0.5（已放慢一半的速度），
+          // 拖动时暂停、松手后自动恢复
+          yaw += dt * 0.5;
+        }
+        if (t > 6 && t - lastInteract > 4) {
+          document.getElementById("hint").classList.add("dim");
+        }
+
+        var pitchBase = t < 3.5 ? -0.32 + 0.20 * (t / 3.5) : -0.12;
+        var pitch = Math.max(-0.8, Math.min(0.8, pitchBase + userPitch));
+
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+        ctx.globalCompositeOperation = "source-over";
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = "rgb(3,3,4)";
+        ctx.fillRect(0, 0, W, H);
+
+        // 背景星空（0.9 秒内淡入；每颗星按自己的相位/频率独立闪烁）
+        var skyFade = Math.min(1.0, t / 0.9);
+        if (skyFade > 0) {
+          for (var ski = 0; ski < bgStars.length; ski++) {
+            var bst = bgStars[ski];
+            var twk = 0.5 + 0.5 * Math.sin(t * bst.freq + bst.phase);
+            var ba = skyFade * bst.base * (0.30 + 0.70 * twk * twk);
+            if (ba < 0.02) continue;
+            ctx.fillStyle = "rgba(255,246,225," + ba.toFixed(3) + ")";
+            ctx.fillRect(bst.x, bst.y, bst.r, bst.r);
+          }
+        }
+
+        var cy_ = Math.cos(yaw), sy_ = Math.sin(yaw);
+        var cp = Math.cos(pitch), sp = Math.sin(pitch);
+        var camD = 2.6 * TR_H;
+        var targetY = TR_H * 0.42;
+        var kz = K * zoom;
+
+        function proj(x, y, z) {
+          var x1 = x * cy_ + z * sy_;
+          var z1 = -x * sy_ + z * cy_;
+          var y2 = y * cp - z1 * sp;
+          var z2 = y * sp + z1 * cp;
+          var zc = camD + z2;
+          if (zc < 40) return null;
+          var s_ = camD / zc;
+          var dep = 0.5 - z2 / (2.7 * TR_R);
+          dep = dep < 0 ? 0 : (dep > 1 ? 1 : dep);
+          return [CX + x1 * kz * s_, CY - (y2 - targetY) * kz * s_, s_, dep];
+        }
+
+        // 树后大面积柔和金光：尺寸约树高 2.35 倍，比树身宽出一大圈，
+        // 加色混合；亮度随时间轻微呼吸（alpha 0.45–0.65），任何时候都清楚可见，
+        // 整棵树像泡在金光里：中间亮、四周柔和地暗下去
+        var glowFade = Math.min(1.0, Math.max(0, (t - 0.6) / 2.2));
+        if (glowFade > 0) {
+          var ga = glowFade * (0.55 + 0.10 * Math.sin(t * 1.2));
+          var gp = proj(0, TR_H * 0.47, 0);
+          if (gp !== null) {
+            var gwT = TR_H * 2.35 * kz;
+            ctx.globalCompositeOperation = "lighter";
+            ctx.globalAlpha = Math.max(0, ga);
+            ctx.drawImage(treeGlowCanvas, gp[0] - gwT / 2, gp[1] - gwT / 2, gwT, gwT);
+            ctx.globalAlpha = 1;
+            ctx.globalCompositeOperation = "source-over";
+          }
+        }
+
+        // （已按要求移除中央光柱：从开场生长到成型后，树身中间不再画任何
+        //  竖直光柱，只留树后柔光与粒子本身的光）
+
+        // 地面涟漪：0.2 / 0.7 / 1.2 秒各起一圈，向外扩散并淡出
+        var ri, lt, rk, rr3, ra, rp3;
+        for (ri = 0; ri < RIPPLE_T.length; ri++) {
+          lt = t - RIPPLE_T[ri];
+          if (lt <= 0 || lt >= 1.8) continue;
+          rk = lt / 1.8;
+          rr3 = (0.12 + rk * 3.3) * TR_R;
+          ctx.globalAlpha = Math.pow(1 - rk, 1.6) * 0.85;
+          ctx.fillStyle = "rgb(246,238,220)";
+          for (var rn = 0; rn < 150; rn++) {
+            ra = rn / 150 * Math.PI * 2;
+            rp3 = proj(Math.cos(ra) * rr3, -2, Math.sin(ra) * rr3);
+            if (rp3 === null) continue;
+            var rd3 = Math.max(1, Math.round(2.0 * rp3[2] * sizeScale));
+            ctx.fillRect(rp3[0], rp3[1], rd3, rd3);
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        // ---- 粒子分桶（按深度分 56 桶绘制） ----
+        var b, i, p;
+        for (b = 0; b < BUCKETS; b++) buckets[b].length = 0;
+        var impactPulse = (t > T_IMPACT && t < T_IMPACT + 1.5);
+        var pulseK = impactPulse ? (t - T_IMPACT) * 620.0 : 0;
+
+        for (i = 0; i < points.length; i++) {
+          p = points[i];
+          if (t < p.app) continue;
+          var u = (t - p.app) / p.dur;
+          var qx, qy, qz, fresh, e, fade;
+          if (u >= 1.0) {
+            qx = p.x; qy = p.y; qz = p.z;
+            fresh = 1.0 - Math.min(1.0, (t - p.app - p.dur) / 0.35);
+            e = 1.0; fade = 1.0;
+          } else if (p.fixed) {
+            // 固定点（白色光带）：位置就是落点本身，不升空、不上移，
+            // 只用亮度淡入；旋转由投影的 yaw 统一带着走，跟树身同步
+            qx = p.x; qy = p.y; qz = p.z;
+            e = 1.0;
+            fade = Math.min(1.0, Math.max(0, u) * 2.2);
+            fresh = 1.0;
+          } else {
+            e = 1.0 - Math.pow(1.0 - u, 2.4);
+            // 淡入：升空前半程由暗到亮，不凭空冒出来
+            fade = Math.min(1.0, Math.max(0, u) * 1.8);
+            var rt = 20.0 + (p.r0 - 20.0) * e;
+            qy = -4.0 + (p.y + 4.0) * e;
+            var tht = p.th0 - (1.0 - e) * 2.0;
+            qx = Math.cos(tht) * rt;
+            qz = Math.sin(tht) * rt;
+            fresh = 1.0;
+          }
+          var pr = proj(qx, qy, qz);
+          if (pr === null) continue;
+          var pulse = 0;
+          if (impactPulse) {
+            var dd = pulseK - (TR_H - qy);
+            pulse = 1.3 * Math.exp(-(dd * dd) / (2 * 68 * 68));
+          }
+          var bright = (0.42 + 0.85 * pr[3]) * (1.0 + pulse) * fade;
+          // 落点高光：按比例提亮（混向白色但保留色相）
+          var fr = fresh * 0.6;
+          var cr = Math.min(255, (p.col[0] + (255 - p.col[0]) * fr) * bright) | 0;
+          var cg = Math.min(255, (p.col[1] + (255 - p.col[1]) * fr) * bright) | 0;
+          var cb = Math.min(255, (p.col[2] + (255 - p.col[2]) * fr) * bright) | 0;
+          var dsize = Math.max(1, Math.round(p.size * (0.6 + 0.8 * pr[3]) * pr[2] * sizeScale * (0.55 + 0.45 * e)));
+          if (p.cap) dsize = Math.min(dsize, p.cap);   // 白色光带每点 ≤5px
+          var bi = ((1.0 - pr[3]) * (BUCKETS - 1)) | 0;
+          buckets[bi].push(pr[0], pr[1], dsize, "rgb(" + cr + "," + cg + "," + cb + ")");
+        }
+        for (b = 0; b < BUCKETS; b++) {
+          var bk = buckets[b];
+          for (i = 0; i < bk.length; i += 4) {
+            ctx.fillStyle = bk[i + 3];
+            ctx.fillRect(bk[i], bk[i + 1], bk[i + 2], bk[i + 2]);
+          }
+        }
+
+        // ---- 引导光环（贴在生长前锋处，点数随上升递减：
+        //      gn = 12 + 68*(gr/TR_R)，底部约 80、顶部约 20，
+        //      到顶部半径变小、点距收紧成接近实线的圈） ----
+        if (t > T_VORTEX && t < T_VORTEX + GROW_SPAN + 0.2) {
+          var gf = Math.min(1.0, Math.max(0, (t - T_VORTEX) / GROW_SPAN));
+          var gr = TR_R * Math.pow(1.0 - gf, 1.05) * 1.10 + 4;
+          var gn = Math.round(12 + 68 * (gr / TR_R));
+          var gFade = Math.min(1.0, gf / 0.06);
+          if (t > T_VORTEX + GROW_SPAN) gFade *= Math.max(0, 1 - (t - T_VORTEX - GROW_SPAN) / 0.2);
+          var ringY = gf * TR_H;
+          var rd0 = gf > 0.8 ? 3 : 2.2;
+          for (i = 0; i < gn; i++) {
+            var ra2 = i / gn * Math.PI * 2 + t * 0.7;
+            var rp = proj(Math.cos(ra2) * gr, ringY, Math.sin(ra2) * gr);
+            if (rp === null) continue;
+            var rb = gFade * (0.35 + 0.75 * rp[3]);
+            ctx.fillStyle = "rgb(" + (255 * rb | 0) + "," + (244 * rb | 0) + "," + (214 * rb | 0) + ")";
+            var rd = Math.max(1, Math.round(rd0 * rp[2] * sizeScale));
+            ctx.fillRect(rp[0], rp[1], rd, rd);
+          }
+        }
+
+        // ---- 生长彩尘：只在开场生长期间环绕树身（绿/金/红混搭） ----
+        // 0.45s 起随生长淡入，缓慢上升 + 轻微左右飘动 + 亮度起伏；
+        // 3.5s 生长结束后开始淡出，4.5s 完全消失
+        if (t >= T_VORTEX && t < 4.5) {
+          var dustIn = Math.min(1.0, (t - T_VORTEX) / 0.6);
+          var dustOut = t <= T_IMPACT ? 1.0 : Math.max(0, 1.0 - (t - T_IMPACT) / 1.0);
+          var dustEnv = dustIn * dustOut;
+          if (dustEnv > 0) {
+            var dustElapsed = t - T_VORTEX;
+            ctx.globalCompositeOperation = "lighter";
+            for (var di = 0; di < dust.length; di++) {
+              var dp = dust[di];
+              // 高度缓慢上升，升到树顶后从底部循环（只在生长期间可见）
+              var df = (dp.f + dustElapsed * dp.rise / TR_H) % 1.0;
+              var dy2 = df * TR_H;
+              var dBaseR = TR_R * Math.pow(1.0 - df, 1.05);
+              var dr2 = dBaseR * dp.shell;
+              // 绕树缓慢漂移 + 正弦左右飘动
+              var dang = dp.ang + dustElapsed * 0.12 +
+                Math.sin(t * dp.swayF + dp.swayPh) * 0.09;
+              var dpr = proj(Math.cos(dang) * dr2, dy2, Math.sin(dang) * dr2);
+              if (dpr === null) continue;
+              var twk2 = 0.55 + 0.45 * Math.sin(t * dp.twF + dp.twPh);
+              var da = dustEnv * twk2 * (0.38 + 0.62 * dpr[3]);
+              if (da < 0.03) continue;
+              ctx.fillStyle = "rgba(" + dp.col[0] + "," + dp.col[1] + "," + dp.col[2] + "," + da.toFixed(3) + ")";
+              var dds = Math.max(1, dp.size * dpr[2] * sizeScale);
+              ctx.fillRect(dpr[0], dpr[1], dds, dds);
+            }
+            ctx.globalCompositeOperation = "source-over";
+          }
+        }
+
+        // ---- 树尖 / 星心位置 ----
+        var starC = proj(0, STAR_CY, 0);
+        var tipSx = starC ? starC[0] : CX;
+        var tipSy = starC ? starC[1] : CY - TR_H * kz;
+
+        // ---- 冲击波（地面金环扩散） ----
+        if (t > T_IMPACT && t < T_IMPACT + 1.25) {
+          var wk = (t - T_IMPACT) / 1.25;
+          var rr2 = 60.0 + wk * TR_R * 6.2;
+          var wfade = Math.pow(1.0 - wk, 1.8);
+          ctx.fillStyle = "rgb(" + (255 * wfade | 0) + "," + (214 * wfade | 0) + "," + (130 * wfade | 0) + ")";
+          var nWave = 200;
+          for (i = 0; i < nWave; i++) {
+            var a2 = i / nWave * Math.PI * 2;
+            var wp = proj(Math.cos(a2) * rr2, -2, Math.sin(a2) * rr2);
+            if (wp === null) continue;
+            var wd = Math.max(1, Math.round((2.6 - 1.4 * wk) * wp[2] * sizeScale));
+            ctx.fillRect(wp[0], wp[1], wd, wd);
+          }
+        }
+
+        // ---- 星光迸溅（点亮瞬间从树尖向外飞散） ----
+        var dtI = t - T_IMPACT;
+        if (dtI > 0 && dtI < 1.0) {
+          for (i = 0; i < sparks.length; i++) {
+            var sk = sparks[i];
+            if (dtI >= sk.life) continue;
+            var sx2 = sk.vx * dtI;
+            var sy2 = STAR_CY + sk.vy * dtI - 80 * dtI * dtI;
+            var sz2 = sk.vz * dtI;
+            var spp = proj(sx2, sy2, sz2);
+            if (spp === null) continue;
+            var salpha = 1 - dtI / sk.life;
+            ctx.fillStyle = "rgba(" + sk.col[0] + "," + sk.col[1] + "," + sk.col[2] + "," + (salpha * 0.95).toFixed(3) + ")";
+            var sd2 = Math.max(1, Math.round(sk.size * spp[2] * sizeScale));
+            ctx.fillRect(spp[0], spp[1], sd2, sd2);
+          }
+        }
+
+        // ---- 树顶星星：粒子 3D 星爆 · 粒子汇聚入场（无流星飞入） ----
+        // 2.3s 起，星星的全部粒子从树顶周围四散的随机位置出发，
+        // 在约 1.2s 内 ease-out 平滑收拢到各自的最终星形位置，
+        // 亮度随之淡入；3.5s 汇聚完成、完整成形并点亮，
+        // 点亮瞬间星星本身再带约 0.9s 的衰减震荡（见下方 shX / shY / shS）
+        // （点亮那一下的白光 / 冲击波 / 星光迸溅在别处按 T_IMPACT 照常触发）。
+        // 汇聚中的粒子与成形后的粒子走同一条 proj：位置先在星星本地坐标里
+        // 插值再乘 SR，yaw / pitch 完全同步，收拢全程跟着树一起转；
+        // dep 越大越靠观众：粒子更亮、更大；背向的压暗缩小，拉开前后层次
+        if (t >= T_CONVERGE && starC !== null) {
+          var converging = t < T_IMPACT;
+          var sprog = converging ? 1.0 : Math.min(1.0, (t - T_IMPACT) / 0.45);
+          var se = converging ? 1.0 : 0.25 + 0.75 * sprog;
+          // 点亮瞬间震荡：汇聚完成点亮（T_IMPACT）后约 0.9s 内，
+          // 星星本身带衰减抖动——星心位置来回晃（横向 ±6.5、纵向 ±4.5 世界单位，
+          // 约星半径的两成）+ 缩放脉动 ±9%，包络指数衰减、幅度逐渐收小，
+          // 肉眼能看出来；光晕与每颗粒子都吃同一个偏移，整颗星一起震
+          var shX = 0, shY = 0, shS = 1;
+          if (!converging) {
+            var dtSh = t - T_IMPACT;
+            if (dtSh < 0.9) {
+              var shEnv = Math.exp(-dtSh * 3.4) * (1.0 - dtSh / 0.9);
+              var shPh = dtSh * 26;
+              shX = 6.5 * shEnv * Math.sin(shPh);
+              shY = 4.5 * shEnv * Math.sin(shPh * 1.35 + 0.7);
+              shS = 1.0 + 0.09 * shEnv * Math.sin(shPh + 0.4);
+            }
+          }
+          var SR = converging ? STAR_R : STAR_R * (1.0 + 0.08 * (1.0 - sprog)) * shS;
+          // 震荡后的星心屏幕位置（光晕跟着星心一起晃）
+          var shC = proj(shX, STAR_CY + shY, 0);
+          var gSx = shC ? shC[0] : tipSx;
+          var gSy = shC ? shC[1] : tipSy;
+
+          // 星星光晕（垫在粒子后面）：汇聚期间随整体收拢进度淡入、略放大，
+          // 成形后回到原有强度；收小收弱，只作淡淡衬底，别吃掉星角形状
+          var gw2 = Math.max(10, SR * 3.4 * kz * starC[2]);
+          var glowA, gwDraw = gw2;
+          if (converging) {
+            var gAll = Math.min(1.0, Math.max(0, (t - T_CONVERGE) / CONVERGE_DUR));
+            glowA = 0.5 * gAll * gAll;
+            gwDraw = gw2 * (1.6 - 0.6 * gAll);
+          } else {
+            glowA = 0.5 * se;
+          }
+          ctx.globalCompositeOperation = "lighter";
+          ctx.globalAlpha = glowA;
+          ctx.drawImage(glowCanvas, gSx - gwDraw / 2, gSy - gwDraw / 2, gwDraw, gwDraw);
+          ctx.globalAlpha = 1;
+
+          for (var si = 0; si < starPts.length; si++) {
+            var spt = starPts[si];
+            var lx, ly, lz, fadeS;
+            if (converging) {
+              // 每颗按自己的 delay 起步，ease-out 三次方收拢：
+              // 先快后慢地落位，过程拉满约 1.2s，看得见、不一闪而过
+              var cu = Math.min(1.0, Math.max(0,
+                (t - T_CONVERGE - spt.delay) / (CONVERGE_DUR - 0.18)));
+              var ce = 1.0 - Math.pow(1.0 - cu, 3);
+              lx = spt.sx + (spt.x - spt.sx) * ce;
+              ly = spt.sy + (spt.y - spt.sy) * ce;
+              lz = spt.sz + (spt.z - spt.sz) * ce;
+              fadeS = 0.15 + 0.85 * ce;   // 亮度随收拢淡入
+            } else {
+              lx = spt.x; ly = spt.y; lz = spt.z;
+              fadeS = 1.0;
+            }
+            var spp2 = proj(
+              shX + lx * SR,
+              STAR_CY + shY + ly * SR,
+              lz * SR);
+            if (spp2 === null) continue;
+            var depS = spp2[3];
+            var brS = spt.bright * (0.35 + 0.80 * depS) * se * fadeS;
+            if (brS <= 0.02) continue;
+            var szS = spt.size * (0.62 + 0.55 * depS) * spp2[2] * sizeScale;
+            // 每颗粒子带一圈小光晕：收得很弱，只让粒子边缘柔和，不连成光团
+            var halo = Math.max(3, szS * 3.0);
+            ctx.globalAlpha = Math.min(0.26, brS * 0.26);
+            ctx.drawImage(glowCanvas, spp2[0] - halo / 2, spp2[1] - halo / 2, halo, halo);
+            // 柔和圆点核心，越靠观众越偏亮白
+            ctx.globalAlpha = Math.min(1, brS);
+            ctx.fillStyle = "rgb(255," + Math.min(255, Math.round(214 + 30 * depS)) + "," +
+              Math.round(120 + 110 * depS) + ")";
+            ctx.beginPath();
+            ctx.arc(spp2[0], spp2[1], Math.max(0.6, szS * 0.62), 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = "source-over";
+        }
+
+        // ---- 砸中瞬间白光 ----
+        if (t >= T_IMPACT && t < T_IMPACT + 0.35) {
+          var fk = Math.max(0, 1.0 - (t - T_IMPACT) / 0.35);
+          ctx.fillStyle = "rgba(255,250,240," + (0.30 * Math.pow(fk, 2.4)).toFixed(4) + ")";
+          ctx.fillRect(0, 0, W, H);
+        }
+
+        // ---- 雪花：全程飘落，左右轻摆（大片落得快） ----
+        var flakeScale = Math.max(0.75, Math.min(1.25, sizeScale));
+        for (i = 0; i < flakes.length; i++) {
+          var fl = flakes[i];
+          fl.y += fl.speed * dt;
+          fl.rot += fl.rotV * dt;
+          if (fl.y > H + 24) { fl.y = -24; fl.x = rand(0, W); }
+          if (fl.x > W + 30) fl.x = -30;
+          else if (fl.x < -30) fl.x = W + 30;
+          var swayX = Math.sin(t * fl.swayF + fl.phase) * (3 + fl.size * 0.9);
+          var frr = fl.size * 1.5 * flakeScale;
+          ctx.save();
+          ctx.translate(fl.x + swayX, fl.y);
+          ctx.rotate(fl.rot);
+          ctx.globalAlpha = fl.alpha;
+          ctx.drawImage(flakeSprites[fl.spr], -frr, -frr, frr * 2, frr * 2);
+          ctx.restore();
+        }
+        ctx.globalAlpha = 1;
+
+        // ---- 文字：EB Garamond 两行 Merry / Christmas ----
+        // 暖白单色、不加粗、单层；左 6%、高约 26% 处；行距 0.88 倍；
+        // 入场：0.75s 起两行一起淡入 + 从下方 24px 上浮，1.2s ease-out
+        if (t > T_TEXT) {
+          var tp = Math.min(1.0, (t - T_TEXT) / 1.2);
+          var te = 1.0 - Math.pow(1.0 - tp, 3);
+          var fs = Math.max(30, Math.min(84, W * 0.068));
+          var tx = W * 0.06;
+          var ty = H * 0.26 + 24 * (1.0 - te);
+          ctx.globalAlpha = te;
+          ctx.fillStyle = "rgb(255,252,240)";
+          ctx.font = "400 " + fs + "px 'EB Garamond', Georgia, 'Times New Roman', serif";
+          ctx.textBaseline = "top";
+          ctx.fillText("Merry", tx, ty);
+          ctx.fillText("Christmas", tx, ty + fs * 0.88);
+          ctx.globalAlpha = 1;
+        }
+      }
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>
